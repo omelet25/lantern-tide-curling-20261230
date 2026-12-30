@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lantern Tide — 8 Ends, 10 Skips, 5 Ices, 16 Drills</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="game" width="1280" height="800" tabindex="0"
+    aria-label="Lantern Tide curling game. Aim with mouse or A and D, weight with wheel or W and S, throw with Enter, sweep by holding Space."></canvas>
+  <noscript>Lantern Tide needs JavaScript to slide its stones.</noscript>
+</main>
+<script type="module" src="./rules-eight-ends.js"></script>
+<script type="module" src="./content-ices-drills.js"></script>
+<script type="module" src="./ai-ten-skips.js"></script>
+<script type="module" src="./physics-curl-sweep.js"></script>
+<script type="module" src="./render-ice-hud.js"></script>
+<script type="module" src="./audio-generated.js"></script>
+<script type="module" src="./input-keyboard-mouse.js"></script>
+<script type="module" src="./main-lantern-tide.js"></script>
+</body>
+</html>
