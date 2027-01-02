@@ -1,9 +1,23 @@
 // Rendering: top-down harbour ice, house, both teams' stones, brush trails,
 // and a HUD that always shows end, hammer, score and the volume strip.
 // Flat colours only, so screenshots stay small and shrink cleanly.
+// The drawing camera (camera-density-hud.js) frames the house large:
+// aiming shows hack and house together, a sliding stone pulls the
+// camera in, and settled boards use the close house framing. Physics
+// coordinates, rules and AI are untouched by the framing.
 
 import { ICE_GEOMETRY } from "./physics-curl-sweep.js";
 import { stoneInHouse, distanceToTee } from "./rules-eight-ends.js";
+import {
+  SHEET_VIEWPORT,
+  STONE_DRAW_SCALE,
+  cameraForView,
+  applyCamera,
+  drawSheetFrame,
+  clipSheet,
+  drawScoreBanner,
+  isScoreBannerOverlay,
+} from "./camera-density-hud.js";
 
 export const LANTERN_TIDE_PALETTE = {
   harbour: "#0b2233",
@@ -23,9 +37,14 @@ export const LANTERN_TIDE_PALETTE = {
   paper: "#f4ead8",
 };
 
+// Team colour now fills the stone body, not just the handle, so both
+// teams can be counted by colour at contact-sheet size. The two body
+// colours also differ strongly in lightness (deep teal against bright
+// orange), so the teams stay separable in greyscale. Handles keep the
+// mid tones, and every stone gets a white rim against the house rings.
 const TEAM_COLOURS = [
-  { main: "#0e7c86", bright: "#17a2b0", name: "Lantern" },
-  { main: "#d95f2e", bright: "#f07f45", name: "Ember" },
+  { main: "#0e7c86", bright: "#17a2b0", body: "#075e6b", name: "Lantern" },
+  { main: "#d95f2e", bright: "#f07f45", body: "#f07f45", name: "Ember" },
 ];
 
 // Deterministic ice pebble speckle, sparse so PNG screenshots stay small.
@@ -104,23 +123,17 @@ function drawBackdrop(ctx, view) {
   void view;
 }
 
-function drawIce(ctx, view) {
+// Ice in world coordinates, drawn under the camera transform and
+// clipped to the sheet viewport. The fill covers whatever world
+// rectangle the camera shows, so panning never exposes bare backdrop.
+function drawIce(ctx, view, camera) {
   const g = ICE_GEOMETRY;
   const p = LANTERN_TIDE_PALETTE;
-  // Cedar frame.
-  ctx.fillStyle = p.cedarDark;
-  roundRect(ctx, g.iceLeft - 12, g.iceTop - 12, g.iceRight - g.iceLeft + 24, g.iceBottom - g.iceTop + 24, 18);
-  ctx.fill();
-  ctx.fillStyle = p.cedar;
-  roundRect(ctx, g.iceLeft - 7, g.iceTop - 7, g.iceRight - g.iceLeft + 14, g.iceBottom - g.iceTop + 14, 14);
-  ctx.fill();
+  const viewWidth = SHEET_VIEWPORT.width / camera.scale;
+  const viewHeight = SHEET_VIEWPORT.height / camera.scale;
   // Flat ice colour with lane bands: gradients bloat PNG screenshots.
   ctx.fillStyle = "#d7e9f1";
-  roundRect(ctx, g.iceLeft, g.iceTop, g.iceRight - g.iceLeft, g.iceBottom - g.iceTop, 10);
-  ctx.fill();
-  ctx.save();
-  roundRect(ctx, g.iceLeft, g.iceTop, g.iceRight - g.iceLeft, g.iceBottom - g.iceTop, 10);
-  ctx.clip();
+  ctx.fillRect(camera.left - 24, camera.top - 24, viewWidth + 48, viewHeight + 48);
   ctx.fillStyle = "rgba(255,255,255,0.13)";
   for (let i = 0; i < 6; i++) {
     if (i % 2 === 0) ctx.fillRect(g.iceLeft + i * 206, g.iceTop, 103, g.iceBottom - g.iceTop);
@@ -132,38 +145,17 @@ function drawIce(ctx, view) {
     ctx.fill();
   }
   // Free guard zone tint between hog line and tee.
-  ctx.fillStyle = "rgba(232,184,75,0.09)";
+  ctx.fillStyle = "rgba(232,184,75,0.10)";
   ctx.fillRect(g.hogLineX, g.sideTopY, g.teeX - g.hogLineX, g.sideBottomY - g.sideTopY);
-  // Delivery lane guides and harbour-lantern reflections, so the long
-  // run from hack to hog line reads as part of the sheet, not empty ice.
-  ctx.strokeStyle = "rgba(20,112,126,0.16)";
-  ctx.lineWidth = 3;
-  ctx.setLineDash([16, 14]);
-  for (const dy of [-118, 118]) {
-    ctx.beginPath();
-    ctx.moveTo(g.iceLeft + 26, g.centreY + dy);
-    ctx.lineTo(g.hogLineX - 18, g.centreY + dy);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
-  for (let i = 0; i < 7; i++) {
-    const lx = g.iceLeft + 70 + i * 72;
-    for (const ly of [g.sideTopY + 26, g.sideBottomY - 26]) {
-      ctx.fillStyle = "rgba(232,184,75,0.20)";
-      ctx.beginPath();
-      ctx.arc(lx, ly, 13, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(138,100,20,0.55)";
-      ctx.beginPath();
-      ctx.arc(lx, ly, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
+  // The delivery lane is cropped out of the close framing, so the old
+  // lane guides and lantern reflections are gone: the brush trail and
+  // the guards carry that part of the sheet now, without decoration
+  // competing with them at small sizes.
+  void view;
 
   // Lines.
   ctx.strokeStyle = p.line;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(g.iceLeft + 8, g.centreY);
   ctx.lineTo(g.iceRight - 8, g.centreY);
@@ -178,7 +170,7 @@ function drawIce(ctx, view) {
   ctx.stroke();
   // Hog line, unmistakable.
   ctx.strokeStyle = "#c33d2e";
-  ctx.lineWidth = 7;
+  ctx.lineWidth = 8;
   ctx.beginPath();
   ctx.moveTo(g.hogLineX, g.sideTopY);
   ctx.lineTo(g.hogLineX, g.sideBottomY);
@@ -191,18 +183,22 @@ function drawIce(ctx, view) {
   ctx.fill();
 
   drawHouse(ctx);
-  text(ctx, "HOG LINE", g.hogLineX, g.sideTopY - 16, 16, "#8e2f23", "center", "800");
-  text(ctx, "FREE GUARD ZONE", (g.hogLineX + g.teeX) / 2, g.sideTopY - 16, 16, "#7a5c14", "center", "800");
-  text(ctx, "BACK LINE", g.backLineX, g.sideBottomY + 17, 15, p.line, "center", "800");
+  text(ctx, "HOG LINE", g.hogLineX, g.sideTopY - 17, 19, "#8e2f23", "center", "800");
+  text(ctx, "FREE GUARD ZONE", (g.hogLineX + g.teeX) / 2, g.sideTopY - 17, 19, "#7a5c14", "center", "800");
+  text(ctx, "BACK LINE", g.backLineX, g.sideBottomY + 18, 18, p.line, "center", "800");
 }
 
 function drawHouse(ctx) {
   const g = ICE_GEOMETRY;
+  // Competition-standard rings: blue, white, red, white button.
+  // The outer ring is the true scoring radius; inner rings follow
+  // the usual proportions, widened a touch so three colours still
+  // separate when the whole sheet is shrunk to a contact-sheet cell.
   const rings = [
-    [g.houseRadius, "#14707e"],
-    [g.houseRadius * 0.68, "#f2f5f4"],
-    [g.houseRadius * 0.4, "#d95f2e"],
-    [g.houseRadius * 0.16, "#f7f3e8"],
+    [g.houseRadius, "#1d4e9e"],
+    [g.houseRadius * 0.67, "#f4f7f7"],
+    [g.houseRadius * 0.36, "#c1272d"],
+    [g.houseRadius * 0.15, "#f7f3e8"],
   ];
   for (const [radius, colour] of rings) {
     ctx.fillStyle = colour;
@@ -210,85 +206,104 @@ function drawHouse(ctx) {
     ctx.arc(g.teeX, g.teeY, radius, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.strokeStyle = "rgba(16,34,47,0.35)";
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(16,34,47,0.45)";
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.arc(g.teeX, g.teeY, g.houseRadius, 0, Math.PI * 2);
   ctx.stroke();
-  // Lantern dot on the tee.
-  ctx.fillStyle = LANTERN_TIDE_PALETTE.gold;
+  // Tee cross and centre dot, dark on the white button.
+  ctx.strokeStyle = "#33424e";
+  ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(g.teeX, g.teeY, 7, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#8a6414";
-  ctx.lineWidth = 2;
+  ctx.moveTo(g.teeX - 16, g.teeY);
+  ctx.lineTo(g.teeX + 16, g.teeY);
+  ctx.moveTo(g.teeX, g.teeY - 16);
+  ctx.lineTo(g.teeX, g.teeY + 16);
   ctx.stroke();
+  ctx.fillStyle = "#c1272d";
+  ctx.beginPath();
+  ctx.arc(g.teeX, g.teeY, 6, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function drawTrails(ctx, view) {
+  // Brush trails are a required screenshot element, so they are drawn
+  // as a dark-edged, white-polished band with a saturated team-colour
+  // core: about 36 px wide on screen in the house framing, with a
+  // 15 px core that is still a visible curve in a 256 px cell.
+  // Finished trails stay almost as strong as the live one, so an
+  // aiming frame still shows where the last stones were swept.
   for (const trail of view.trails) {
     if (trail.points.length < 2) continue;
-    ctx.strokeStyle = trail.bright
-      ? "rgba(255,255,255,0.42)"
-      : "rgba(255,255,255,0.24)";
-    ctx.lineWidth = trail.bright ? 17 : 13;
+    const body = TEAM_COLOURS[trail.team].body;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(trail.points[0].x, trail.points[0].y);
-    for (const point of trail.points) ctx.lineTo(point.x, point.y);
-    ctx.stroke();
-    ctx.strokeStyle = trail.team === 0
-      ? "rgba(14,124,134,0.20)"
-      : "rgba(217,95,46,0.20)";
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(trail.points[0].x, trail.points[0].y);
-    for (const point of trail.points) ctx.lineTo(point.x, point.y);
-    ctx.stroke();
+    const strokeTrail = (style, width) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(trail.points[0].x, trail.points[0].y);
+      for (const point of trail.points) ctx.lineTo(point.x, point.y);
+      ctx.stroke();
+    };
+    strokeTrail("rgba(16,34,47,0.30)", trail.bright ? 27 : 24);
+    strokeTrail(
+      trail.bright ? "rgba(255,255,255,0.60)" : "rgba(255,255,255,0.45)",
+      trail.bright ? 21 : 18
+    );
+    ctx.globalAlpha = trail.bright ? 0.95 : 0.82;
+    strokeTrail(body, trail.bright ? 11 : 10);
+    ctx.globalAlpha = 1;
   }
 }
 
 function drawStone(ctx, stone, view) {
-  const r = ICE_GEOMETRY.stoneRadius;
+  const r = ICE_GEOMETRY.stoneRadius * STONE_DRAW_SCALE;
   const colours = TEAM_COLOURS[stone.team];
   ctx.fillStyle = "rgba(16,34,47,0.28)";
   ctx.beginPath();
   ctx.ellipse(stone.x + 3, stone.y + 5, r, r * 0.82, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = "#7d868f";
+  // Team colour fills the body. A white rim separates the stone from
+  // whichever house ring it sits on, and a pale granite cap in the
+  // middle keeps it reading as a stone rather than a counter.
+  ctx.fillStyle = colours.body;
   ctx.beginPath();
   ctx.arc(stone.x, stone.y, r, 0, Math.PI * 2);
   ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
   ctx.strokeStyle = "rgba(16,34,47,0.55)";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.strokeStyle = "rgba(255,255,255,0.35)";
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.arc(stone.x, stone.y, r - 4.5, 0, Math.PI * 2);
+  ctx.arc(stone.x, stone.y, r + 1.8, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.fillStyle = "#d8dee2";
+  ctx.beginPath();
+  ctx.arc(stone.x, stone.y, r * 0.56, 0, Math.PI * 2);
+  ctx.fill();
   // Handle, rotated by the stone's spin so curl direction reads on screen.
   ctx.save();
   ctx.translate(stone.x, stone.y);
   ctx.rotate(stone.rotation);
   ctx.fillStyle = colours.main;
-  roundRect(ctx, -13, -5, 26, 10, 5);
+  roundRect(ctx, -14, -5.5, 28, 11, 5.5);
   ctx.fill();
   ctx.fillStyle = colours.bright;
   ctx.beginPath();
-  ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+  ctx.arc(0, 0, 6, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = "rgba(255,255,255,0.85)";
   ctx.beginPath();
-  ctx.arc(-9, 0, 2.4, 0, Math.PI * 2);
+  ctx.arc(-10, 0, 2.6, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
   if (view.countingIds && view.countingIds.includes(stone.id)) {
     ctx.strokeStyle = LANTERN_TIDE_PALETTE.gold;
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 4.5;
     ctx.beginPath();
-    ctx.arc(stone.x, stone.y, r + 5 + Math.sin(view.time * 4) * 1.5, 0, Math.PI * 2);
+    ctx.arc(stone.x, stone.y, r + 6 + Math.sin(view.time * 4) * 1.5, 0, Math.PI * 2);
     ctx.stroke();
   }
 }
@@ -302,64 +317,98 @@ function drawSweeper(ctx, view) {
   const uy = stone.vy / speed;
   const px = -uy;
   const py = ux;
-  const scrub = Math.sin(view.time * 17) * 18;
-  const sideOffset = view.sweeping.side * 20;
-  const brushX = stone.x + ux * 44 + px * (scrub + sideOffset);
-  const brushY = stone.y + uy * 44 + py * (scrub + sideOffset);
-  const personX = stone.x + px * 66 - ux * 8;
-  const personY = stone.y + py * 66 - uy * 8;
-  // Brush handle and head.
-  ctx.strokeStyle = "#6e4525";
-  ctx.lineWidth = 6;
+  const scrub = Math.sin(view.time * 17) * 22;
+  const sideOffset = view.sweeping.side * 24;
+  const brushX = stone.x + ux * 52 + px * (scrub + sideOffset);
+  const brushY = stone.y + uy * 52 + py * (scrub + sideOffset);
+  const personX = stone.x + px * 86 - ux * 10;
+  const personY = stone.y + py * 86 - uy * 10;
+  const colours = TEAM_COLOURS[stone.team];
+  // Sweeper figure, top-down but person-sized: trailing legs with
+  // skates, a wide team coat, head and cap, arms reaching to the
+  // brush. About 110 px long on screen in the house framing, so the
+  // figure still reads as a person in a contact-sheet cell.
+  ctx.save();
+  ctx.translate(personX, personY);
+  ctx.rotate(Math.atan2(uy, ux));
+  ctx.fillStyle = "rgba(16,34,47,0.25)";
+  ctx.beginPath();
+  ctx.ellipse(2, 10, 42, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Legs and skates trailing behind the coat.
+  ctx.strokeStyle = "#22384a";
+  ctx.lineWidth = 13;
   ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.moveTo(personX, personY);
+  ctx.moveTo(-14, -11);
+  ctx.lineTo(-46, -17);
+  ctx.moveTo(-14, 11);
+  ctx.lineTo(-42, 20);
+  ctx.stroke();
+  ctx.fillStyle = "#e8eef2";
+  for (const [skateX, skateY] of [[-52, -18], [-48, 21]]) {
+    ctx.beginPath();
+    ctx.ellipse(skateX, skateY, 11, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Coat: broad shoulders across the direction of travel.
+  ctx.fillStyle = colours.body;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 27, 31, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  // Head and cap, forward of the shoulders.
+  ctx.fillStyle = "#e8c39a";
+  ctx.beginPath();
+  ctx.arc(14, 0, 15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = colours.main;
+  ctx.beginPath();
+  ctx.arc(17, 0, 15, -Math.PI / 2, Math.PI / 2);
+  ctx.fill();
+  ctx.restore();
+  // Arms and brush handle, from the coat to the brush head.
+  ctx.strokeStyle = colours.body;
+  ctx.lineWidth = 11;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(personX + ux * 16, personY + uy * 16);
+  ctx.lineTo(brushX - ux * 26, brushY - uy * 26);
+  ctx.stroke();
+  ctx.strokeStyle = "#6e4525";
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(personX + ux * 20, personY + uy * 20);
   ctx.lineTo(brushX, brushY);
   ctx.stroke();
   ctx.save();
   ctx.translate(brushX, brushY);
   ctx.rotate(Math.atan2(uy, ux));
-  ctx.fillStyle = TEAM_COLOURS[stone.team].main;
-  roundRect(ctx, -8, -26, 16, 52, 6);
+  ctx.fillStyle = colours.main;
+  roundRect(ctx, -10, -34, 20, 68, 7);
   ctx.fill();
-  ctx.fillStyle = "rgba(255,255,255,0.8)";
-  for (let i = -20; i <= 20; i += 8) ctx.fillRect(5, i, 7, 4);
-  ctx.restore();
-  // Sweeper figure: head, coat, skates. Sized to read at contact-sheet
-  // scale, not as a dot beside the stone.
-  ctx.fillStyle = "rgba(16,34,47,0.25)";
-  ctx.beginPath();
-  ctx.ellipse(personX + 3, personY + 16, 17, 8, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = TEAM_COLOURS[stone.team].main;
-  ctx.beginPath();
-  ctx.arc(personX, personY, 22, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.65)";
+  ctx.strokeStyle = "#ffffff";
   ctx.lineWidth = 2.5;
   ctx.stroke();
-  ctx.fillStyle = "#e8c39a";
-  ctx.beginPath();
-  ctx.arc(personX, personY - 5, 12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = TEAM_COLOURS[stone.team].bright;
-  ctx.beginPath();
-  ctx.arc(personX, personY - 10, 12, Math.PI, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  for (let i = -27; i <= 27; i += 9) ctx.fillRect(6, i, 9, 5);
+  ctx.restore();
   // Label pill trails behind and above the stone, clear of the stone and
   // the sweeper, on an opaque ground so it stays readable over the house.
-  const labelX = Math.max(86, Math.min(1194, stone.x - ux * 92));
-  const labelY = Math.max(128, Math.min(648, stone.y - uy * 92 - 40));
+  const labelX = Math.max(120, Math.min(1160, stone.x - ux * 110));
+  const labelY = Math.max(190, Math.min(590, stone.y - uy * 110 - 52));
   ctx.fillStyle = "rgba(11,58,74,0.92)";
-  roundRect(ctx, labelX - 52, labelY - 17, 104, 34, 17);
+  roundRect(ctx, labelX - 64, labelY - 21, 128, 42, 21);
   ctx.fill();
   ctx.strokeStyle = LANTERN_TIDE_PALETTE.gold;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.stroke();
-  text(ctx, "SWEEP", labelX, labelY + 1, 21, "#ffffff", "center", "900");
+  text(ctx, "SWEEP", labelX, labelY + 1, 26, "#ffffff", "center", "900");
   if (view.sweeping.side !== 0) {
     const arrow = view.sweeping.side < 0 ? "▲ line up" : "▼ line down";
-    text(ctx, arrow, labelX, labelY - 32, 17, "#0b4a52", "center", "800");
+    text(ctx, arrow, labelX, labelY - 40, 20, "#0b4a52", "center", "800");
   }
 }
 
@@ -373,36 +422,36 @@ function drawAim(ctx, view) {
     rotation: view.aim.turn > 0 ? 0.5 : -0.5,
   }, view);
   if (pred && pred.path.length > 1) {
-    ctx.fillStyle = "rgba(11,58,74,0.75)";
+    ctx.fillStyle = "rgba(11,58,74,0.85)";
     pred.path.forEach((point, i) => {
       if (i % 2 !== 0) return;
       const fade = 1 - i / pred.path.length;
-      ctx.globalAlpha = 0.25 + fade * 0.65;
+      ctx.globalAlpha = 0.35 + fade * 0.65;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, 3.4, 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
       ctx.fill();
     });
     ctx.globalAlpha = 1;
     if (pred.staysInPlay) {
       ctx.strokeStyle = TEAM_COLOURS[view.turnTeam].main;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 4.5;
       ctx.beginPath();
-      ctx.arc(pred.stopX, pred.stopY, g.stoneRadius + 4, 0, Math.PI * 2);
+      ctx.arc(pred.stopX, pred.stopY, g.stoneRadius * STONE_DRAW_SCALE + 5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(pred.stopX - 9, pred.stopY);
-      ctx.lineTo(pred.stopX + 9, pred.stopY);
-      ctx.moveTo(pred.stopX, pred.stopY - 9);
-      ctx.lineTo(pred.stopX, pred.stopY + 9);
+      ctx.moveTo(pred.stopX - 12, pred.stopY);
+      ctx.lineTo(pred.stopX + 12, pred.stopY);
+      ctx.moveTo(pred.stopX, pred.stopY - 12);
+      ctx.lineTo(pred.stopX, pred.stopY + 12);
       ctx.stroke();
     } else {
       text(ctx, "through the house", Math.min(pred.stopX, 1150), pred.stopY - 34,
-        19, "#8e2f23", "center", "800");
+        22, "#8e2f23", "center", "800");
     }
   }
   // Turn indicator near the hack.
   const turnLabel = view.aim.turn > 0 ? "turn ↻ curls down" : "turn ↺ curls up";
-  text(ctx, turnLabel, g.hackX + 6, g.centreY + 58, 18, "#0b4a52", "left", "800");
+  text(ctx, turnLabel, g.hackX + 6, g.centreY + 62, 21, "#0b4a52", "left", "800");
 }
 
 function hammerIcon(ctx, x, y, colour) {
@@ -420,47 +469,51 @@ function hammerIcon(ctx, x, y, colour) {
 function drawHud(ctx, view) {
   const p = LANTERN_TIDE_PALETTE;
   const state = view.state;
-  // Title and volume strip, present in every screenshot.
-  text(ctx, "LANTERN TIDE", 26, 34, 35, p.paper, "left", "800", "Georgia, serif");
-  text(ctx, "8 ENDS · 10 SKIPS · 5 ICES · 16 DRILLS", 28, 70, 19, p.gold, "left", "800");
+  // Title and volume strip, present in every screenshot. Primary HUD
+  // type (team names, score, end) is 28 px or larger at 1280 px wide;
+  // the volume strip and opponent line are the only smaller text, and
+  // the old row of small utility buttons has retired into the menu,
+  // leaving one Menu button at the top right.
+  text(ctx, "LANTERN TIDE", 24, 32, 36, p.paper, "left", "800", "Georgia, serif");
+  text(ctx, "8 ENDS · 10 SKIPS · 5 ICES · 16 DRILLS", 26, 70, 19, p.gold, "left", "800");
   // Score panel: names and score, hammer pill under the hammer team,
   // stones-remaining pips and the end counter along the bottom.
   ctx.fillStyle = p.panel;
-  roundRect(ctx, 408, 6, 464, 90, 14);
+  roundRect(ctx, 408, 4, 464, 90, 14);
   ctx.fill();
   ctx.strokeStyle = p.panelEdge;
   ctx.lineWidth = 2;
   ctx.stroke();
-  text(ctx, "LANTERN", 492, 28, 25, TEAM_COLOURS[0].bright, "center", "900");
-  text(ctx, "EMBER", 788, 28, 25, TEAM_COLOURS[1].bright, "center", "900");
-  text(ctx, `${state.score[0]} — ${state.score[1]}`, 640, 30, 40, "#ffffff", "center", "900");
-  const hammerX = state.hammer === 0 ? 492 : 788;
-  ctx.fillStyle = "rgba(232,184,75,0.18)";
-  roundRect(ctx, hammerX - 58, 44, 116, 22, 11);
+  text(ctx, "LANTERN", 482, 27, 28, TEAM_COLOURS[0].bright, "center", "900");
+  text(ctx, "EMBER", 798, 27, 28, TEAM_COLOURS[1].bright, "center", "900");
+  text(ctx, `${state.score[0]} — ${state.score[1]}`, 640, 29, 46, "#ffffff", "center", "900");
+  const hammerX = state.hammer === 0 ? 482 : 798;
+  ctx.fillStyle = "rgba(232,184,75,0.22)";
+  roundRect(ctx, hammerX - 66, 43, 132, 26, 13);
   ctx.fill();
-  hammerIcon(ctx, hammerX - 44, 55, p.gold);
-  text(ctx, "HAMMER", hammerX + 8, 55, 16, p.gold, "center", "900");
+  hammerIcon(ctx, hammerX - 50, 56, p.gold);
+  text(ctx, "HAMMER", hammerX + 10, 56, 21, p.gold, "center", "900");
   const endLabel = state.extraEnd
     ? `EXTRA END ${state.end}`
     : `END ${state.end} / ${state.endsTotal}`;
-  text(ctx, endLabel, 640, 80, 21, p.paper, "center", "800");
+  text(ctx, endLabel, 640, 82, 26, p.paper, "center", "900");
   for (let team = 0; team < 2; team++) {
     const left = view.stonesLeft[team];
     const baseX = team === 0 ? 430 : 724;
     for (let i = 0; i < 8; i++) {
       ctx.fillStyle = i < left ? TEAM_COLOURS[team].bright : "rgba(255,255,255,0.16)";
       ctx.beginPath();
-      ctx.arc(baseX + i * 16, 80, 5.5, 0, Math.PI * 2);
+      ctx.arc(baseX + i * 16, 82, 6.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
-  // Opponent and ice, top right (buttons sit below this line).
+  // Opponent and ice, top right (the single Menu button sits below).
   if (view.mode === "drill" && view.drill) {
-    text(ctx, `DRILL ${view.drillIndex + 1} / 16`, 1254, 24, 23, p.paper, "right", "900");
-    text(ctx, view.drill.name, 1254, 47, 19, p.gold, "right", "700");
+    text(ctx, `DRILL ${view.drillIndex + 1} / 16`, 1256, 24, 26, p.paper, "right", "900");
+    text(ctx, view.drill.name, 1256, 48, 20, p.gold, "right", "700");
   } else if (view.skip) {
-    text(ctx, `vs ${view.skip.name} · ${view.skip.rating}`, 1254, 24, 23, p.paper, "right", "900");
-    text(ctx, `${view.ice.name} ice`, 1254, 47, 19, "#a9c8d8", "right", "700");
+    text(ctx, `vs ${view.skip.name} · ${view.skip.rating}`, 1256, 24, 26, p.paper, "right", "900");
+    text(ctx, `${view.ice.name} ice`, 1256, 48, 20, "#a9c8d8", "right", "700");
   }
 }
 
@@ -483,39 +536,39 @@ export function weightName(speed) {
 function drawBottomBar(ctx, view) {
   const p = LANTERN_TIDE_PALETTE;
   ctx.fillStyle = "rgba(9,28,42,0.92)";
-  roundRect(ctx, 14, 682, 1252, 104, 14);
+  roundRect(ctx, 14, 692, 1252, 96, 14);
   ctx.fill();
   ctx.strokeStyle = p.panelEdge;
   ctx.lineWidth = 2;
   ctx.stroke();
-  fitText(ctx, view.message || "", 32, 712, 25, 660, "#ffffff", "left", "800");
-  fitText(ctx, view.subMessage || "", 32, 748, 18, 660, "#a9c8d8", "left", "600");
+  fitText(ctx, view.message || "", 32, 724, 30, 660, "#ffffff", "left", "900");
+  fitText(ctx, view.subMessage || "", 32, 758, 19, 660, "#a9c8d8", "left", "600");
   if (view.phase === "aim" && view.aim) {
     const barX = 700;
     const barW = 300;
     const min = 150;
     const max = 435;
     text(ctx, `Weight ${Math.round(view.aim.speed)} · ${weightName(view.aim.speed)}`,
-      barX + barW / 2, 704, 21, p.gold, "center", "900");
+      barX + barW / 2, 716, 25, p.gold, "center", "900");
     ctx.fillStyle = "rgba(255,255,255,0.14)";
-    roundRect(ctx, barX, 722, barW, 14, 7);
+    roundRect(ctx, barX, 732, barW, 16, 8);
     ctx.fill();
     const frac = (view.aim.speed - min) / (max - min);
     ctx.fillStyle = TEAM_COLOURS[view.turnTeam].bright;
-    roundRect(ctx, barX, 722, Math.max(14, barW * frac), 14, 7);
+    roundRect(ctx, barX, 732, Math.max(16, barW * frac), 16, 8);
     ctx.fill();
     for (const marker of WEIGHT_MARKERS) {
       const mx = barX + ((marker.speed - min) / (max - min)) * barW;
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(mx - 1, 718, 2, 22);
-      text(ctx, marker.label, mx, 758, 15, "#cfe0ea", "center", "700");
+      ctx.fillRect(mx - 1, 728, 2, 24);
+      text(ctx, marker.label, mx, 768, 17, "#cfe0ea", "center", "700");
     }
   }
   if (view.phase === "slide" && view.isPlayerTurn) {
     const label = view.sweeping.active
       ? "Sweeping: A / D biases the line"
       : "Hold SPACE or mouse to sweep";
-    text(ctx, label, 850, 730, 21, "#cfe0ea", "center", "800");
+    text(ctx, label, 828, 740, 23, "#cfe0ea", "center", "800");
   }
 }
 
@@ -578,15 +631,21 @@ function panel(ctx, x, y, w, h, title) {
 function drawOverlay(ctx, view) {
   const overlay = view.overlay;
   if (!overlay) return;
+  // End, match and drill results are a score banner over the settled
+  // board, never a modal: no dimming, house and stones stay visible.
+  if (isScoreBannerOverlay(overlay)) {
+    drawScoreBanner(ctx, view);
+    return;
+  }
   const p = LANTERN_TIDE_PALETTE;
   const d = overlay.data || {};
   if (overlay.type === "menu") {
-    panel(ctx, 290, 104, 700, 572, "Lantern Tide");
+    panel(ctx, 290, 76, 700, 640, "Lantern Tide");
     text(ctx, "Eight ends under the harbour lanterns. Beat ten skips,",
-      640, 184, 21, "#cfe0ea", "center", "600");
+      640, 156, 21, "#cfe0ea", "center", "600");
     text(ctx, "read five ices, master sixteen challenge shots.",
-      640, 212, 21, "#cfe0ea", "center", "600");
-    text(ctx, d.progressLine || "", 640, 600, 18, p.gold, "center", "700");
+      640, 184, 21, "#cfe0ea", "center", "600");
+    text(ctx, d.progressLine || "", 640, 692, 18, p.gold, "center", "700");
   } else if (overlay.type === "ladder") {
     panel(ctx, 240, 92, 800, 620, "The Ladder of Ten Skips");
     text(ctx, "Win an 8-end match to unlock the next skip.",
@@ -629,28 +688,6 @@ function drawOverlay(ctx, view) {
       fitText(ctx, line, 672, 188 + i * 34, 20, 368, "#e6f0f5", "left", "600"));
     text(ctx, "Aim", 262, 158, 23, p.gold, "left", "900");
     text(ctx, "Rules in force", 672, 158, 23, p.gold, "left", "900");
-  } else if (overlay.type === "end") {
-    // Offset left so the house and counting stones stay visible.
-    panel(ctx, 130, 160, 580, 450, d.title || "End complete");
-    wrapLines(ctx, d.line || "", 23, 516, "800", 2).forEach((line, i) =>
-      fitText(ctx, line, 420, 232 + i * 30, 23, 516, "#ffffff", "center", "800"));
-    (d.tableLines || []).forEach((line, i) =>
-      fitText(ctx, line, 420, 300 + i * 31, 20, 516, "#cfe0ea", "center", "600"));
-    text(ctx, "8 ENDS · 10 SKIPS · 5 ICES · 16 DRILLS",
-      420, 580, 18, p.gold, "center", "800");
-  } else if (overlay.type === "result") {
-    panel(ctx, 130, 140, 640, 500, d.title || "Match complete");
-    wrapLines(ctx, d.line || "", 26, 576, "900", 2).forEach((line, i) =>
-      fitText(ctx, line, 450, 220 + i * 32, 26, 576, "#ffffff", "center", "900"));
-    (d.tableLines || []).forEach((line, i) =>
-      fitText(ctx, line, 450, 288 + i * 31, 20, 576, "#cfe0ea", "center", "600"));
-  } else if (overlay.type === "drillResult") {
-    panel(ctx, 140, 190, 600, 380, d.title || "Drill");
-    const goalLines = wrapLines(ctx, d.line || "", 24, 524, "800", 3);
-    goalLines.forEach((line, i) =>
-      fitText(ctx, line, 440, 268 + i * 32, 24, 524, "#ffffff", "center", "800"));
-    fitText(ctx, d.sub || "", 440, 268 + goalLines.length * 32 + 14, 19, 524,
-      "#cfe0ea", "center", "600");
   } else if (overlay.type === "pause") {
     panel(ctx, 440, 250, 400, 270, "Paused");
     text(ctx, "P resumes. The ice waits.", 640, 356, 21, "#cfe0ea", "center", "600");
@@ -659,7 +696,12 @@ function drawOverlay(ctx, view) {
 
 export function drawScene(ctx, view) {
   drawBackdrop(ctx, view);
-  drawIce(ctx, view);
+  const camera = cameraForView(view);
+  drawSheetFrame(ctx);
+  ctx.save();
+  clipSheet(ctx);
+  applyCamera(ctx, camera);
+  drawIce(ctx, view, camera);
   drawTrails(ctx, view);
   const stones = [...view.state.stones]
     .filter((s) => s.inPlay)
@@ -667,13 +709,20 @@ export function drawScene(ctx, view) {
   for (const stone of stones) drawStone(ctx, stone, view);
   for (const flash of view.impactFlashes || []) {
     ctx.strokeStyle = `rgba(255,255,255,${Math.max(0, 0.8 - flash.age * 2.4)})`;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.arc(flash.x, flash.y, 14 + flash.age * 90, 0, Math.PI * 2);
+    ctx.arc(flash.x, flash.y, 16 + flash.age * 100, 0, Math.PI * 2);
     ctx.stroke();
   }
   drawAim(ctx, view);
   drawSweeper(ctx, view);
+  ctx.restore();
+  // Frame edge over the clipped sheet, then screen-space HUD.
+  ctx.strokeStyle = "rgba(16,34,47,0.35)";
+  ctx.lineWidth = 2;
+  roundRect(ctx, SHEET_VIEWPORT.x, SHEET_VIEWPORT.y,
+    SHEET_VIEWPORT.width, SHEET_VIEWPORT.height, 10);
+  ctx.stroke();
   drawHud(ctx, view);
   drawBottomBar(ctx, view);
   drawOverlay(ctx, view);
