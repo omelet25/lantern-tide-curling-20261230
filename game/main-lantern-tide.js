@@ -537,17 +537,10 @@ function button(id, x, y, w, h, label, options = {}) {
 
 function buildButtons() {
   const buttons = [];
-  // Utility row, top right.
-  const util = [
-    ["menu", "Menu"],
-    ["help", "Help"],
-    ["sound", game.muted ? "Muted" : "Sound"],
-    ["pause", game.paused ? "Resume" : "Pause"],
-    ["speed", `${game.speedFactor}x`],
-  ];
-  util.forEach(([id, label], i) => {
-    buttons.push(button(id, 892 + i * 74, 62, 68, 30, label, { fontSize: 16 }));
-  });
+  // One Menu button, top right. Help, sound, pause and speed retired
+  // into the menu (and keep their shortcut keys), so the playing
+  // screen carries no row of small always-on buttons.
+  buttons.push(button("menu", 1152, 60, 112, 34, "Menu", { fontSize: 20 }));
 
   if (game.overlay) {
     const type = game.overlay.type;
@@ -560,11 +553,14 @@ function buildButtons() {
         ["drills", `Challenge drills · ${game.drillsDone.size}/16 done`],
         ["demo", "Watch demo · AI vs AI"],
         ["help", "How to play"],
+        ["sound", `Sound ${game.muted ? "off" : "on"} (M)`],
+        ["speed", `Speed ${game.speedFactor}x (F)`],
+        ["pause", game.paused ? "Resume (P)" : "Pause (P)"],
+        ["close-overlay", "Back to ice"],
       ];
       items.forEach(([id, label], i) => {
-        buttons.push(button(id, 430, 236 + i * 50, 420, 44, label, { fontSize: 20 }));
+        buttons.push(button(id, 430, 208 + i * 42, 420, 38, label, { fontSize: 19 }));
       });
-      buttons.push(button("close-overlay", 560, 622, 160, 38, "Back to ice", { fontSize: 18 }));
     } else if (type === "ladder") {
       TEN_AI_SKIPS_ON_THE_LADDER.forEach((skip, i) => {
         const locked = i > game.unlockedSkip;
@@ -616,19 +612,21 @@ function buildButtons() {
     } else if (type === "help") {
       buttons.push(button("close-overlay", 560, 648, 160, 38, "Close", { fontSize: 18 }));
     } else if (type === "end") {
-      buttons.push(button("next-end", 280, 508, 280, 52, `Start end ${game.state.end}`, { fontSize: 22 }));
+      // Score-banner strip along the bottom of the sheet: the settled
+      // board above it stays visible, buttons sit in its right half.
+      buttons.push(button("next-end", 952, 614, 288, 52, `Start end ${game.state.end}`, { fontSize: 23, active: true }));
     } else if (type === "result") {
-      buttons.push(button("rematch", 170, 540, 200, 50, "Rematch", { fontSize: 21 }));
+      buttons.push(button("rematch", 640, 614, 190, 52, "Rematch", { fontSize: 21, active: true }));
       if (game.skipIndex < 9 && game.unlockedSkip > game.skipIndex) {
-        buttons.push(button("next-skip", 386, 540, 200, 50, "Next skip", { fontSize: 21 }));
+        buttons.push(button("next-skip", 842, 614, 190, 52, "Next skip", { fontSize: 21 }));
       }
-      buttons.push(button("menu", 602, 540, 140, 50, "Menu", { fontSize: 21 }));
+      buttons.push(button("menu", 1044, 614, 196, 52, "Menu", { fontSize: 21 }));
     } else if (type === "drillResult") {
-      buttons.push(button("retry-drill", 180, 452, 190, 50, "Retry", { fontSize: 21 }));
+      buttons.push(button("retry-drill", 640, 614, 190, 52, "Retry", { fontSize: 21, active: true }));
       if (game.drillIndex < 15) {
-        buttons.push(button("next-drill", 386, 452, 190, 50, "Next drill", { fontSize: 21 }));
+        buttons.push(button("next-drill", 842, 614, 190, 52, "Next drill", { fontSize: 21 }));
       }
-      buttons.push(button("menu", 592, 452, 130, 50, "Menu", { fontSize: 21 }));
+      buttons.push(button("menu", 1044, 614, 196, 52, "Menu", { fontSize: 21 }));
     } else if (type === "pause") {
       buttons.push(button("pause", 520, 392, 240, 48, "Resume", { fontSize: 21 }));
       buttons.push(button("concede", 520, 452, 240, 42, "Concede match", { fontSize: 19 }));
@@ -637,16 +635,16 @@ function buildButtons() {
   }
 
   if (game.phase === "aim" && isPlayerTurn()) {
-    buttons.push(button("throw", 1036, 694, 216, 46, "Throw  (Enter)", { fontSize: 21, active: true }));
-    buttons.push(button("turn", 1036, 748, 104, 34, "Turn  (Q)", { fontSize: 17 }));
+    buttons.push(button("throw", 1036, 694, 216, 46, "Throw  (Enter)", { fontSize: 23, active: true }));
+    buttons.push(button("turn", 1036, 748, 104, 34, "Turn  (Q)", { fontSize: 18 }));
     buttons.push(button("replay", 1148, 748, 104, 34, "Replay (R)",
-      { fontSize: 17, enabled: Boolean(game.lastFrames) }));
+      { fontSize: 18, enabled: Boolean(game.lastFrames) }));
   } else if (game.phase === "slide" && isPlayerTurn()) {
-    buttons.push(button("sweep", 1036, 694, 216, 46, "Hold to sweep", { fontSize: 21, active: game.sweepMouseHeld }));
-    buttons.push(button("bias-left", 1036, 748, 104, 34, "◀ line", { fontSize: 17 }));
-    buttons.push(button("bias-right", 1148, 748, 104, 34, "line ▶", { fontSize: 17 }));
+    buttons.push(button("sweep", 1036, 694, 216, 46, "Hold to sweep", { fontSize: 23, active: game.sweepMouseHeld }));
+    buttons.push(button("bias-left", 1036, 748, 104, 34, "◀ line", { fontSize: 18 }));
+    buttons.push(button("bias-right", 1148, 748, 104, 34, "line ▶", { fontSize: 18 }));
   } else if (game.phase === "aim" && game.lastFrames) {
-    buttons.push(button("replay", 1036, 694, 216, 46, "Replay last shot (R)", { fontSize: 19 }));
+    buttons.push(button("replay", 1036, 694, 216, 46, "Replay last shot (R)", { fontSize: 20 }));
   }
   return buttons;
 }
@@ -742,12 +740,12 @@ function buttonAt(x, y) {
 }
 
 // Keyboard menu navigation: every overlay keeps a visible focus that
-// arrow keys, WASD and Tab move, and Enter or Space activates. The five
-// utility buttons stay on their shortcut keys (Esc, M, P, F), so focus
-// cycles only through the overlay's own items.
+// arrow keys, WASD and Tab move, and Enter or Space activates. The
+// single Menu button stays on its shortcut key (Esc), so focus cycles
+// only through the overlay's own items.
 function focusableButtons() {
   if (!game.overlay) return [];
-  return game.buttons.slice(5).filter((b) => b.enabled);
+  return game.buttons.slice(1).filter((b) => b.enabled);
 }
 
 function ensureFocus() {
